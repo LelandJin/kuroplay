@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kuro-mpv",
+    "crates/kuro-library",
+    "crates/kuro-plugins",
+    "crates/kuro-core",
+    "src-tauri",
+]

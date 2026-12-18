@@ -1,0 +1,41 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+Cargo.lock
+src-tauri/gen/schemas/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+*.local
+
+# Native binaries & runtime libraries (downloaded locally, not tracked)
+bin/*.dll
+bin/*.7z
+bin/*.exe
+bin/*.so
+bin/*.dylib
+
+# Local SQLite databases & caches
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
