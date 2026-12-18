@@ -1,11 +1,14 @@
-//! Native Win32 `HWND` extraction and OLED surface preparation for `libmpv` `--wid` embedding.
+//! Native Win32 `HWND` extraction, WebView2 transparency compositing, and native file picker
+//! helpers for `libmpv` `--wid` embedding.
 //!
 //! On Windows, extracts the real native `HWND` from a Tauri v2 `WebviewWindow` via
 //! `raw-window-handle` so `libmpv-2.dll` can render directly through D3D11 (`vo=gpu-next`,
-//! `gpu-api=d3d11`, `hwdec=d3d11va`) with true 10-bit HDR/Dolby Vision hardware passthrough.
-//! On non-Windows platforms, provides a clean no-op fallback.
+//! `gpu-api=d3d11`, `hwdec=d3d11va`) with true 10-bit HDR/Dolby Vision hardware passthrough
+//! behind a transparent (`RGBA(0,0,0,0)`) WebView2 OLED OSD layer.
+//! On non-Windows platforms, provides clean no-op fallbacks.
 
 use serde::{Deserialize, Serialize};
+use tauri::window::Color;
 use tauri::WebviewWindow;
 
 /// Describes the native window handle attachment state for the video engine.
@@ -23,15 +26,23 @@ pub struct WindowEmbedInfo {
     pub message: String,
 }
 
+/// Ensures the Tauri WebView2 surface uses a fully transparent background (`RGBA(0, 0, 0, 0)`)
+/// so the underlying `libmpv` D3D11/HDR child HWND renders visibly through transparent OSD areas.
+pub fn configure_transparent_webview(window: &WebviewWindow) {
+    let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+}
+
 /// Extracts the native window ID (`HWND` on Windows) from a Tauri `WebviewWindow`.
 ///
-/// Returns `Ok(WindowEmbedInfo)` containing `wid: Some(hwnd)` on Windows when a valid
-/// Win32 handle is available, or `wid: None` with `supported: false` on non-Windows targets.
+/// Also enforces transparent WebView2 compositing (`Color(0, 0, 0, 0)`) and Win32 dark frame
+/// attributes on Windows.
 #[cfg(target_os = "windows")]
 pub fn extract_window_hwnd(window: &WebviewWindow) -> Result<WindowEmbedInfo, String> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    configure_transparent_webview(window);
 
     let handle = window
         .window_handle()
@@ -51,6 +62,7 @@ pub fn extract_window_hwnd(window: &WebviewWindow) -> Result<WindowEmbedInfo, St
             }
 
             let dark_mode_applied = apply_oled_window_attributes(hwnd);
+            sync_mpv_child_surface(raw_isize as i64);
 
             Ok(WindowEmbedInfo {
                 platform: "windows".to_string(),
@@ -70,7 +82,8 @@ pub fn extract_window_hwnd(window: &WebviewWindow) -> Result<WindowEmbedInfo, St
 
 /// Non-Windows no-op fallback so workspace builds and CI remain completely cross-platform.
 #[cfg(not(target_os = "windows"))]
-pub fn extract_window_hwnd(_window: &WebviewWindow) -> Result<WindowEmbedInfo, String> {
+pub fn extract_window_hwnd(window: &WebviewWindow) -> Result<WindowEmbedInfo, String> {
+    configure_transparent_webview(window);
     Ok(WindowEmbedInfo {
         platform: std::env::consts::OS.to_string(),
         supported: false,
@@ -81,6 +94,134 @@ pub fn extract_window_hwnd(_window: &WebviewWindow) -> Result<WindowEmbedInfo, S
             std::env::consts::OS
         ),
     })
+}
+
+/// Synchronizes `libmpv`'s `class='mpv'` child window geometry and Z-order behind `WRY_WEBVIEW`
+/// inside the host `HWND`.
+#[cfg(target_os = "windows")]
+pub fn sync_mpv_child_surface(parent_wid: i64) {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetClientRect, GetWindowLongPtrW, IsWindow, SetWindowLongPtrW, SetWindowPos,
+        GWL_STYLE, HWND_BOTTOM, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, WS_CLIPSIBLINGS,
+    };
+
+    let parent = parent_wid as isize as HWND;
+    // SAFETY: Validate parent HWND before querying child windows.
+    unsafe {
+        if IsWindow(parent) == 0 {
+            return;
+        }
+
+        let mpv_class: Vec<u16> = "mpv\0".encode_utf16().collect();
+        let webview_class: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+
+        let mpv_hwnd = FindWindowExW(parent, null_mut(), mpv_class.as_ptr(), null_mut());
+        let webview_hwnd = FindWindowExW(parent, null_mut(), webview_class.as_ptr(), null_mut());
+
+        if !mpv_hwnd.is_null() {
+            // Ensure `mpv` child window is NOT clipped out by sibling `WRY_WEBVIEW`.
+            let style = GetWindowLongPtrW(mpv_hwnd, GWL_STYLE);
+            if (style & (WS_CLIPSIBLINGS as isize)) != 0 {
+                SetWindowLongPtrW(mpv_hwnd, GWL_STYLE, style & !(WS_CLIPSIBLINGS as isize));
+            }
+
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetClientRect(parent, &raw mut rect) != 0 {
+                let width = (rect.right - rect.left).max(1);
+                let height = (rect.bottom - rect.top).max(1);
+                SetWindowPos(
+                    mpv_hwnd,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+        }
+
+        if !webview_hwnd.is_null() {
+            SetWindowPos(
+                webview_hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+}
+
+/// Non-Windows no-op stub for child surface sync.
+#[cfg(not(target_os = "windows"))]
+pub fn sync_mpv_child_surface(_parent_wid: i64) {}
+
+/// Opens the native Windows file picker (`GetOpenFileNameW`) filtered for local media files.
+///
+/// Must be invoked from a blocking worker thread so the UI event loop stays responsive.
+#[cfg(target_os = "windows")]
+pub fn pick_local_media_file_dialog(owner_wid: Option<i64>) -> Result<Option<String>, String> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+
+    let filter: Vec<u16> =
+        "Video Files (*.mp4;*.mkv;*.mov;*.avi;*.webm;*.ts;*.m2ts)\0*.mp4;*.mkv;*.mov;*.avi;*.webm;*.ts;*.m2ts\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title: Vec<u16> = "打开本地视频 — KuroPlay\0".encode_utf16().collect();
+    let mut file_buf: Vec<u16> = vec![0u16; 4096];
+
+    let owner: HWND = owner_wid
+        .map(|w| w as isize as HWND)
+        .unwrap_or_else(null_mut);
+
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    // SAFETY: `ofn` pointers refer to live UTF-16 buffers that outlive `GetOpenFileNameW`.
+    let ok = unsafe { GetOpenFileNameW(&raw mut ofn) != 0 };
+    if !ok {
+        return Ok(None);
+    }
+
+    let end = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    if path.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(path))
+    }
+}
+
+/// Non-Windows fallback for local media file picker.
+#[cfg(not(target_os = "windows"))]
+pub fn pick_local_media_file_dialog(_owner_wid: Option<i64>) -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 /// Best-effort Win32 DWM dark titlebar & OLED pure-black border/caption configuration.

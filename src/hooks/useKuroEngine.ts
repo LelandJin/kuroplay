@@ -109,6 +109,7 @@ function filterCatalog(
 export interface KuroEngineState {
   isTauri: boolean;
   ready: boolean;
+  initialOpenPath: string | null;
   bootstrap: AppBootstrap;
   wall: QueryWallResponse;
   sources: MediaSource[];
@@ -125,6 +126,7 @@ export interface KuroEngineState {
   queryWall: (req?: QueryWallRequest) => Promise<void>;
   loadMediaItem: (item: MediaItem, restart?: boolean) => Promise<void>;
   loadLocalPath: (path: string, title?: string) => Promise<void>;
+  pickLocalMediaFile: () => Promise<string | null>;
   sendMpvCommand: (command: MpvCommandPayload) => Promise<void>;
   setQualityMode: (mode: QualityMode) => Promise<void>;
   updateOledShield: (patch: Partial<OledShieldConfig>) => void;
@@ -145,6 +147,7 @@ export function useKuroEngine(): KuroEngineState {
   }
 
   const [ready, setReady] = useState(!tauri);
+  const [initialOpenPath, setInitialOpenPath] = useState<string | null>(null);
   const [bootstrap, setBootstrap] = useState<AppBootstrap>(initialRef.current);
   const [catalog, setCatalog] = useState<MediaItem[]>(PREVIEW_CATALOG);
   const [wall, setWall] = useState<QueryWallResponse>(initialRef.current.wall);
@@ -187,6 +190,9 @@ export function useKuroEngine(): KuroEngineState {
         setStats(data.stats);
         setOledShield(data.oled_shield);
         setTmdb(data.tmdb);
+        if (data.initial_open_path) {
+          setInitialOpenPath(data.initial_open_path);
+        }
         if (data.wall.items.length > 0) {
           setCatalog(data.wall.items);
           currentProbeRef.current = data.wall.items[0].probe;
@@ -202,18 +208,46 @@ export function useKuroEngine(): KuroEngineState {
     };
   }, [tauri, notify]);
 
-  // Simulated playback clock & live telemetry in browser preview mode, or polling stats in Tauri
+  // Live Tauri polling (both mpv_get_state & mpv_get_stats) or simulated browser preview playback
+  const activeMediaPath = playback.current_path;
   useEffect(() => {
+    if (tauri) {
+      if (!activeMediaPath) return;
+
+      let alive = true;
+      const poll = () => {
+        void Promise.allSettled([
+          tauriInvoke('mpv_get_state', {}),
+          tauriInvoke('mpv_get_stats', {}),
+        ]).then(([stateRes, statsRes]) => {
+          if (!alive) return;
+          if (stateRes.status === 'fulfilled') {
+            const nextState = stateRes.value;
+            setPlayback((prev) => ({
+              ...prev,
+              ...nextState,
+              current_path: nextState.current_path ?? prev.current_path,
+              current_title: nextState.current_title ?? prev.current_title,
+              current_item_id: nextState.current_item_id ?? prev.current_item_id,
+            }));
+          }
+          if (statsRes.status === 'fulfilled') {
+            setStats(statsRes.value);
+          }
+        });
+      };
+
+      poll();
+      const timer = window.setInterval(poll, 500);
+      return () => {
+        alive = false;
+        window.clearInterval(timer);
+      };
+    }
+
     if (!playback.is_playing) return;
 
     const timer = window.setInterval(() => {
-      if (tauri) {
-        void tauriInvoke('mpv_get_stats', {})
-          .then((nextStats) => setStats(nextStats))
-          .catch(() => {});
-        return;
-      }
-
       setPlayback((prev) => {
         if (!prev.is_playing || prev.is_paused) return prev;
         let nextPos = prev.position_secs + 0.5 * prev.speed;
@@ -237,7 +271,7 @@ export function useKuroEngine(): KuroEngineState {
     }, 500);
 
     return () => window.clearInterval(timer);
-  }, [tauri, playback.is_playing]);
+  }, [tauri, activeMediaPath, playback.is_playing]);
 
   const queryWall = useCallback(
     async (req?: QueryWallRequest) => {
@@ -328,7 +362,13 @@ export function useKuroEngine(): KuroEngineState {
           await tauriInvoke('window_attach_mpv', {});
           const nextState = await tauriInvoke('mpv_load_file', { request: req });
           const nextStats = await tauriInvoke('mpv_get_stats', {});
-          setPlayback(nextState);
+          setPlayback({
+            ...nextState,
+            is_playing: true,
+            current_item_id: nextState.current_item_id ?? item.id,
+            current_path: nextState.current_path ?? item.path,
+            current_title: nextState.current_title ?? item.title,
+          });
           setStats(nextStats);
           return;
         } catch (err) {
@@ -377,7 +417,12 @@ export function useKuroEngine(): KuroEngineState {
           await tauriInvoke('window_attach_mpv', {});
           const nextState = await tauriInvoke('mpv_load_file', { request: req });
           const nextStats = await tauriInvoke('mpv_get_stats', {});
-          setPlayback(nextState);
+          setPlayback({
+            ...nextState,
+            is_playing: true,
+            current_path: nextState.current_path ?? path,
+            current_title: nextState.current_title ?? cleanName,
+          });
           setStats(nextStats);
           notify(`已载入本地片源: ${cleanName}`);
           return;
@@ -408,20 +453,49 @@ export function useKuroEngine(): KuroEngineState {
     [tauri, playback.active_quality, getActivePluginParams, notify],
   );
 
+  const pickLocalMediaFile = useCallback(async (): Promise<string | null> => {
+    if (!tauri) return null;
+    try {
+      const picked = await tauriInvoke('pick_local_media_file', {});
+      if (picked && picked.trim()) {
+        await loadLocalPath(picked.trim());
+        return picked.trim();
+      }
+      return null;
+    } catch (err) {
+      notify(`打开系统文件对话框失败: ${String(err)}`);
+      return null;
+    }
+  }, [tauri, loadLocalPath, notify]);
+
   const sendMpvCommand = useCallback(
     async (command: MpvCommandPayload) => {
       if (tauri) {
         try {
           const nextState = await tauriInvoke('mpv_command', { command });
-          setPlayback(nextState);
-          if (command.action === 'stop' && playback.current_item_id) {
-            void tauriInvoke('library_save_progress', {
-              request: {
-                item_id: playback.current_item_id,
-                position_secs: playback.position_secs,
-                duration_secs: playback.duration_secs,
-              },
-            }).catch(() => {});
+          if (command.action === 'stop') {
+            if (playback.current_item_id) {
+              void tauriInvoke('library_save_progress', {
+                request: {
+                  item_id: playback.current_item_id,
+                  position_secs: playback.position_secs,
+                  duration_secs: playback.duration_secs,
+                },
+              }).catch(() => {});
+            }
+            setPlayback({
+              ...nextState,
+              is_playing: false,
+              is_paused: true,
+              current_path: null,
+            });
+          } else {
+            setPlayback((prev) => ({
+              ...prev,
+              ...nextState,
+              current_path: nextState.current_path ?? prev.current_path,
+              current_title: nextState.current_title ?? prev.current_title,
+            }));
           }
           return;
         } catch {
@@ -725,6 +799,7 @@ export function useKuroEngine(): KuroEngineState {
   return {
     isTauri: tauri,
     ready,
+    initialOpenPath,
     bootstrap,
     wall,
     sources,
@@ -741,6 +816,7 @@ export function useKuroEngine(): KuroEngineState {
     queryWall,
     loadMediaItem,
     loadLocalPath,
+    pickLocalMediaFile,
     sendMpvCommand,
     setQualityMode,
     updateOledShield,

@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Database,
   Film,
+  FolderOpen,
   Play,
   Puzzle,
   Sparkles,
   Tv,
+  Upload,
 } from 'lucide-react';
 import { useKuroEngine } from './hooks/useKuroEngine';
 import { PosterWall } from './components/PosterWall';
@@ -31,6 +33,74 @@ export default function App() {
   const [showPlayer, setShowPlayer] = useState(initialParams?.get('stage') === '1');
   const [showHud, setShowHud] = useState(initialParams?.get('hud') === '1');
   const [qualityDrawerOpen, setQualityDrawerOpen] = useState(false);
+  const [nativeDragActive, setNativeDragActive] = useState(false);
+  const handledInitialRef = useRef<string | null>(null);
+  const headerFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleOpenLocalPath = useCallback(
+    async (path: string, title?: string) => {
+      await engine.loadLocalPath(path, title);
+      setShowPlayer(true);
+    },
+    [engine.loadLocalPath],
+  );
+
+  const handlePickNativeFile = useCallback(async () => {
+    if (engine.isTauri) {
+      const picked = await engine.pickLocalMediaFile();
+      if (picked) {
+        setShowPlayer(true);
+      }
+      return;
+    }
+    headerFileInputRef.current?.click();
+  }, [engine.isTauri, engine.pickLocalMediaFile]);
+
+  // CLI startup auto-play when launched with a local video path argument
+  useEffect(() => {
+    if (!engine.initialOpenPath) return;
+    if (handledInitialRef.current === engine.initialOpenPath) return;
+    handledInitialRef.current = engine.initialOpenPath;
+    void handleOpenLocalPath(engine.initialOpenPath);
+  }, [engine.initialOpenPath, handleOpenLocalPath]);
+
+  // Native Tauri v2 OS drag-and-drop listener (provides real full filesystem paths)
+  useEffect(() => {
+    if (!engine.isTauri) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void import('@tauri-apps/api/webview')
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          if (!active) return;
+          if (event.payload.type === 'enter') {
+            setNativeDragActive(true);
+          } else if (event.payload.type === 'leave') {
+            setNativeDragActive(false);
+          } else if (event.payload.type === 'drop') {
+            setNativeDragActive(false);
+            const firstPath = event.payload.paths?.[0];
+            if (firstPath) {
+              void handleOpenLocalPath(firstPath);
+            }
+          }
+        }),
+      )
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [engine.isTauri, handleOpenLocalPath]);
 
   // Global Shift+I shortcut for Technical HUD anywhere in KuroPlay
   useEffect(() => {
@@ -49,11 +119,6 @@ export default function App() {
 
   const handlePlayItem = async (item: Parameters<typeof engine.loadMediaItem>[0], restart = false) => {
     await engine.loadMediaItem(item, restart);
-    setShowPlayer(true);
-  };
-
-  const handleOpenLocalPath = async (path: string, title?: string) => {
-    await engine.loadLocalPath(path, title);
     setShowPlayer(true);
   };
 
@@ -106,6 +171,15 @@ export default function App() {
               showHud={showHud}
               onClose={() => setQualityDrawerOpen(false)}
             />
+          </div>
+        )}
+
+        {nativeDragActive && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/88 backdrop-blur-md">
+            <div className="flex flex-col items-center gap-4 rounded-2xl border border-cyan-400/50 bg-black px-14 py-12 shadow-[0_0_80px_rgba(34,211,238,0.22)]">
+              <Upload className="h-12 w-12 text-cyan-300" aria-hidden="true" />
+              <p className="text-xl font-semibold tracking-tight text-white">松手立即切换播放该本地视频</p>
+            </div>
           </div>
         )}
 
@@ -210,6 +284,28 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            <input
+              ref={headerFileInputRef}
+              type="file"
+              accept="video/*,.mkv,.ts,.m2ts,.iso"
+              className="visually-hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const fileWithPath = file as File & { path?: string };
+                void handleOpenLocalPath(fileWithPath.path || file.name, file.name);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => void handlePickNativeFile()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-white/15 bg-black px-3 text-[11px] font-medium text-white/90 transition hover:border-cyan-400/55 hover:text-cyan-200"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+              打开本地文件
+            </button>
+
             {engine.playback.current_title && (
               <button
                 type="button"
@@ -249,6 +345,7 @@ export default function App() {
         <main id="kuro-main-content" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           {activeTab === 'wall' && (
             <PosterWall
+              isTauri={engine.isTauri}
               wall={engine.wall}
               activeFilter={engine.activeFilter}
               searchQuery={engine.searchQuery}
@@ -257,6 +354,7 @@ export default function App() {
               onSearchChange={engine.setSearchQuery}
               onPlayItem={(item, restart) => void handlePlayItem(item, restart)}
               onOpenLocalPath={(path, title) => void handleOpenLocalPath(path, title)}
+              onPickNativeFile={handlePickNativeFile}
               onOpenQualitySheet={() => setActiveTab('quality')}
               onTriggerAiSub={(item) => {
                 setActiveTab('plugins');
@@ -304,6 +402,18 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {nativeDragActive && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md">
+          <div className="flex flex-col items-center gap-4 rounded-2xl border border-cyan-400/50 bg-black px-14 py-12 shadow-[0_0_80px_rgba(34,211,238,0.22)]">
+            <Upload className="h-12 w-12 text-cyan-300" aria-hidden="true" />
+            <p className="text-xl font-semibold tracking-tight text-white">松手立即以 libmpv 硬件直通播放</p>
+            <p className="font-mono text-xs text-white/60">
+              原生 Tauri 文件拖放 · 支持 MKV · MP4 · MOV · ISO · 自动匹配同目录外挂字幕
+            </p>
+          </div>
+        </div>
+      )}
 
       {showHud && <TechHudOverlay align="right" stats={engine.stats} onClose={() => setShowHud(false)} />}
 

@@ -17,6 +17,10 @@ bin/*.7z
 bin/*.exe
 bin/*.so
 bin/*.dylib
+bin/*.mp4
+bin/*.mkv
+bin/*.mov
+bin/*.webm
 
 # Local SQLite databases & caches
 *.db

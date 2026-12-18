@@ -24,9 +24,11 @@ pub struct ShellState {
 
 #[derive(Debug, Default)]
 struct ShellMeta {
+    initial_open_path: Option<String>,
     current_item_id: Option<String>,
     current_title: Option<String>,
     mpv_attached: bool,
+    attached_wid: Option<i64>,
     attached_hwnd: Option<String>,
     last_plan: Option<QualityPlan>,
     last_probe: Option<MediaProbe>,
@@ -35,10 +37,21 @@ struct ShellMeta {
 
 impl ShellState {
     pub fn new(core: Arc<KuroCore>) -> Self {
+        Self::with_initial_open_path(core, None)
+    }
+
+    pub fn with_initial_open_path(core: Arc<KuroCore>, initial_open_path: Option<String>) -> Self {
         Self {
             core,
-            meta: RwLock::new(ShellMeta::default()),
+            meta: RwLock::new(ShellMeta {
+                initial_open_path,
+                ..ShellMeta::default()
+            }),
         }
+    }
+
+    pub fn attached_wid(&self) -> Option<i64> {
+        self.read_meta().attached_wid
     }
 
     fn read_meta(&self) -> std::sync::RwLockReadGuard<'_, ShellMeta> {
@@ -274,6 +287,7 @@ pub struct AppBootstrapDto {
     pub mpv_version: String,
     pub gpu_adapter: String,
     pub display_profile: String,
+    pub initial_open_path: Option<String>,
     pub oled_shield: OledShieldConfig,
     pub tmdb: TmdbSettingsDto,
     pub sources: Vec<MediaSourceDto>,
@@ -351,10 +365,16 @@ pub fn get_app_bootstrap(state: State<'_, ShellState>) -> Result<AppBootstrapDto
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn mpv_load_file(
+    window: WebviewWindow,
     state: State<'_, ShellState>,
     request: MpvLoadFileRequestDto,
 ) -> Result<PlaybackStateDto, String> {
-    handle_mpv_load_file(&state, request)
+    win_embed::configure_transparent_webview(&window);
+    let result = handle_mpv_load_file(&state, request)?;
+    if let Some(wid) = state.attached_wid() {
+        win_embed::sync_mpv_child_surface(wid);
+    }
+    Ok(result)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -376,6 +396,24 @@ pub fn mpv_set_quality(
 #[tauri::command(rename_all = "snake_case")]
 pub fn mpv_get_stats(state: State<'_, ShellState>) -> Result<PlaybackStatsDto, String> {
     build_stats_dto(&state)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn mpv_get_state(state: State<'_, ShellState>) -> Result<PlaybackStateDto, String> {
+    if let Some(wid) = state.attached_wid() {
+        win_embed::sync_mpv_child_surface(wid);
+    }
+    build_state_dto(&state)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn pick_local_media_file(window: WebviewWindow) -> Result<Option<String>, String> {
+    let owner_wid = win_embed::extract_window_hwnd(&window)
+        .ok()
+        .and_then(|info| info.wid);
+    tokio::task::spawn_blocking(move || win_embed::pick_local_media_file_dialog(owner_wid))
+        .await
+        .map_err(|e| format!("file picker task failed: {e}"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -456,8 +494,10 @@ pub fn window_attach_mpv(
         let hwnd_hex = format!("0x{wid:08X}");
         match state.core.attach_wid(wid) {
             Ok(()) => {
+                win_embed::sync_mpv_child_surface(wid);
                 let mut meta = state.write_meta();
                 meta.mpv_attached = true;
+                meta.attached_wid = Some(wid);
                 meta.attached_hwnd = Some(hwnd_hex.clone());
                 Ok(WindowAttachMpvResultDto {
                     attached: true,
@@ -503,12 +543,15 @@ pub fn build_bootstrap_dto(state: &ShellState) -> Result<AppBootstrapDto, String
                 .unwrap_or_else(|| "libmpv-2.dll unavailable (headless fallback)".to_string())
         });
 
+    let initial_open_path = state.read_meta().initial_open_path.clone();
+
     Ok(AppBootstrapDto {
         app_version: boot.version,
         mpv_available: boot.mpv_live,
         mpv_version,
         gpu_adapter: "D3D11 Hardware Adapter (RTX VSR / TrueHDR Ready)".to_string(),
         display_profile: "4K 240Hz Pure #000000 OLED HDR".to_string(),
+        initial_open_path,
         oled_shield: boot.state.oled_shield,
         tmdb: TmdbSettingsDto {
             api_key_configured: boot.tmdb_configured,
@@ -629,10 +672,17 @@ pub fn handle_mpv_command(
                 Some(&serde_json::json!({ "id": track_id })),
             )
             .map_err(|e| e.to_string())?,
-        MpvCommandPayloadDto::Stop => state
-            .core
-            .mpv_command("stop", None)
-            .map_err(|e| e.to_string())?,
+        MpvCommandPayloadDto::Stop => {
+            {
+                let mut meta = state.write_meta();
+                meta.current_item_id = None;
+                meta.current_title = None;
+            }
+            state
+                .core
+                .mpv_command("stop", None)
+                .map_err(|e| e.to_string())?
+        }
     };
 
     let mpv_live = state.core.bootstrap().map(|b| b.mpv_live).unwrap_or(false);
@@ -670,6 +720,12 @@ pub fn build_stats_dto(state: &ShellState) -> Result<PlaybackStatsDto, String> {
     let stats = state.core.get_stats().map_err(|e| e.to_string())?;
     let pb_state = state.core.get_state().map_err(|e| e.to_string())?;
     Ok(map_playback_stats(state, &stats, &pb_state))
+}
+
+pub fn build_state_dto(state: &ShellState) -> Result<PlaybackStateDto, String> {
+    let pb_state = state.core.get_state().map_err(|e| e.to_string())?;
+    let mpv_live = state.core.bootstrap().map(|b| b.mpv_live).unwrap_or(false);
+    Ok(map_playback_state(state, &pb_state, mpv_live))
 }
 
 pub fn build_sources_dto(state: &ShellState) -> Result<Vec<MediaSourceDto>, String> {

@@ -284,6 +284,7 @@ export interface AppBootstrap {
   mpv_version: string;
   gpu_adapter: string;
   display_profile: string;
+  initial_open_path?: string | null;
   oled_shield: OledShieldConfig;
   tmdb: TmdbSettings;
   sources: MediaSource[];
@@ -340,7 +341,9 @@ export interface KuroIpcCommands {
   mpv_load_file: { args: { request: MpvLoadFileRequest }; result: PlaybackState };
   mpv_command: { args: { command: MpvCommandPayload }; result: PlaybackState };
   mpv_set_quality: { args: { request: MpvSetQualityRequest }; result: PlaybackStats };
+  mpv_get_state: { args: Record<string, never>; result: PlaybackState };
   mpv_get_stats: { args: Record<string, never>; result: PlaybackStats };
+  pick_local_media_file: { args: Record<string, never>; result: string | null };
   library_list_sources: { args: Record<string, never>; result: MediaSource[] };
   library_add_source: { args: { request: AddSourceRequest }; result: MediaSource };
   library_scan_source: { args: { source_id: string }; result: ScanSourceResult };

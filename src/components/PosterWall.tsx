@@ -16,6 +16,7 @@ import { formatDuration, formatRemaining, formatResumePercent, getQualityLabel }
 import { MediaBadgePill } from './MediaBadgePill';
 
 interface PosterWallProps {
+  isTauri: boolean;
   wall: QueryWallResponse;
   activeFilter: WallFilter;
   searchQuery: string;
@@ -24,6 +25,7 @@ interface PosterWallProps {
   onSearchChange: (q: string) => void;
   onPlayItem: (item: MediaItem, restart?: boolean) => void;
   onOpenLocalPath: (path: string, title?: string) => void;
+  onPickNativeFile: () => Promise<void>;
   onOpenQualitySheet: () => void;
   onTriggerAiSub: (item: MediaItem) => void;
 }
@@ -38,6 +40,7 @@ const FILTER_PILLS: Array<{ id: WallFilter; label: string }> = [
 ];
 
 export function PosterWall({
+  isTauri,
   wall,
   activeFilter,
   searchQuery,
@@ -46,6 +49,7 @@ export function PosterWall({
   onSearchChange,
   onPlayItem,
   onOpenLocalPath,
+  onPickNativeFile,
   onOpenQualitySheet,
   onTriggerAiSub,
 }: PosterWallProps) {
@@ -126,6 +130,15 @@ export function PosterWall({
     openDialogRef.current?.close();
     onOpenLocalPath(fileWithPath.path || file.name, file.name);
     e.target.value = '';
+  };
+
+  const handleBrowseFiles = () => {
+    if (isTauri) {
+      openDialogRef.current?.close();
+      void onPickNativeFile();
+      return;
+    }
+    fileInputRef.current?.click();
   };
 
   return (
@@ -391,21 +404,51 @@ export function PosterWall({
             </div>
           </div>
 
-          {/* Poster Grid */}
+          {/* Poster Grid or Empty State */}
           {wall.items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-white/[0.12] bg-black py-16 text-center">
-              <Film className="h-8 w-8 text-white/35" aria-hidden="true" />
-              <p className="text-sm font-medium text-white/75">没有匹配当前筛选条件的影片</p>
-              <button
-                type="button"
-                onClick={() => {
-                  onFilterChange('all');
-                  onSearchChange('');
-                }}
-                className="rounded-full border border-white/15 px-4 py-1.5 text-xs text-cyan-300 hover:border-cyan-400/50"
-              >
-                重置筛选与搜索
-              </button>
+            <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-white/[0.12] bg-black px-6 py-16 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-cyan-400/35 bg-black shadow-[0_0_28px_rgba(34,211,238,0.16)]">
+                <Film className="h-6 w-6 text-cyan-300" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-semibold text-white">
+                  {activeFilter === 'all' && !searchQuery.trim()
+                    ? '媒体库为空 — 立即播放本地视频'
+                    : '没有匹配当前筛选条件的影片'}
+                </h3>
+                <p className="max-w-md text-xs leading-relaxed text-white/55">
+                  点击下方按钮通过系统文件对话框选择本地 MKV / MP4 / MOV / ISO 文件，或将视频文件直接拖入窗口任意位置播放。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleBrowseFiles}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-full bg-white px-5 py-2 text-xs font-semibold text-black transition hover:bg-cyan-200"
+                >
+                  <FolderOpen className="h-4 w-4" aria-hidden="true" />
+                  打开本地文件
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDialogRef.current?.showModal()}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 bg-black px-4 py-2 text-xs font-medium text-white/85 transition hover:border-cyan-400/50 hover:text-cyan-200"
+                >
+                  输入路径 / 网络串流
+                </button>
+                {(activeFilter !== 'all' || searchQuery.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFilterChange('all');
+                      onSearchChange('');
+                    }}
+                    className="inline-flex min-h-10 items-center rounded-full border border-white/15 px-4 py-2 text-xs text-cyan-300 hover:border-cyan-400/50"
+                  >
+                    重置筛选与搜索
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
@@ -539,7 +582,7 @@ export function PosterWall({
             />
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={handleBrowseFiles}
               className="shrink-0 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-white hover:border-cyan-400/50 hover:text-cyan-200"
             >
               浏览文件

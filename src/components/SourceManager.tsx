@@ -132,18 +132,18 @@ export function SourceManager({
                   className="flex flex-col justify-between gap-4 rounded-xl border border-white/[0.08] bg-black p-5 transition hover:border-white/20"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.1] bg-black">
                         <SourceIcon kind={src.kind} />
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <h3 className="truncate text-sm font-semibold text-white">{src.name}</h3>
-                          <span className="rounded border border-white/12 px-1.5 py-0.5 font-mono text-[10px] uppercase text-white/65">
+                          <span className="shrink-0 rounded border border-white/12 px-1.5 py-0.5 font-mono text-[10px] uppercase text-white/65">
                             {src.kind}
                           </span>
                         </div>
-                        <p className="mt-1 truncate font-mono text-[11px] text-white/45">
+                        <p className="mt-1.5 truncate font-mono text-[11px] text-white/45">
                           {src.endpoint}
                         </p>
                       </div>

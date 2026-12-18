@@ -10,6 +10,7 @@ pub mod quality;
 pub mod stats;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
@@ -47,6 +48,7 @@ pub struct MpvController {
     state: PlaybackState,
     attached_wid: Option<i64>,
     unavailable_reason: Option<String>,
+    last_load_at: Option<Instant>,
 }
 
 impl MpvController {
@@ -140,6 +142,7 @@ impl MpvController {
             state,
             attached_wid: config.wid,
             unavailable_reason: None,
+            last_load_at: None,
         })
     }
 
@@ -151,6 +154,7 @@ impl MpvController {
             state: PlaybackState::default(),
             attached_wid: None,
             unavailable_reason: Some(reason.into()),
+            last_load_at: None,
         }
     }
 
@@ -212,7 +216,9 @@ impl MpvController {
     pub fn load_file(&mut self, path_or_url: &str) -> Result<()> {
         if let Some(inst) = &self.instance {
             inst.command(&["loadfile", path_or_url, "replace"])?;
+            inst.set_property_string("pause", "no")?;
         }
+        self.last_load_at = Some(Instant::now());
         self.state.path = Some(path_or_url.to_string());
         self.state.media_title = Path::new(path_or_url)
             .file_name()
@@ -224,6 +230,7 @@ impl MpvController {
         self.state.paused = false;
         self.state.position = 0.0;
         self.state.ab_loop = AbLoop::default();
+        self.state.tracks.clear();
         Ok(())
     }
 
@@ -381,6 +388,12 @@ impl MpvController {
         if let Some(inst) = &self.instance {
             inst.command(args)?;
         }
+        if args.first().copied() == Some("stop") {
+            self.last_load_at = None;
+            self.state.playing = false;
+            self.state.idle = true;
+            self.state.tracks.clear();
+        }
         Ok(())
     }
 
@@ -388,6 +401,12 @@ impl MpvController {
     pub fn command_string(&mut self, cmd: &str) -> Result<()> {
         if let Some(inst) = &self.instance {
             inst.command_string(cmd)?;
+        }
+        if cmd.trim() == "stop" {
+            self.last_load_at = None;
+            self.state.playing = false;
+            self.state.idle = true;
+            self.state.tracks.clear();
         }
         Ok(())
     }
@@ -535,6 +554,8 @@ impl MpvController {
 
         let get_str = |name: &str| inst.get_property_string(name).ok().flatten();
         let get_f64 = |name: &str| get_str(name).and_then(|s| s.parse::<f64>().ok());
+        let get_u64 = |name: &str| get_str(name).and_then(|s| s.parse::<u64>().ok());
+        let get_i64 = |name: &str| get_str(name).and_then(|s| s.parse::<i64>().ok());
         let get_bool = |name: &str| get_str(name).map(|s| s == "yes" || s == "true" || s == "1");
 
         if let Some(pos) = get_f64("time-pos") {
@@ -555,19 +576,60 @@ impl MpvController {
         if let Some(muted) = get_bool("mute") {
             snapshot.muted = muted;
         }
-        if let Some(idle) = get_bool("idle-active") {
-            snapshot.idle = idle;
-            snapshot.playing = !idle && !snapshot.paused;
-        }
         if let Some(title) = get_str("media-title") {
             if !title.is_empty() {
                 snapshot.media_title = Some(title);
             }
         }
-        if let Some(path) = get_str("path") {
-            if !path.is_empty() {
-                snapshot.path = Some(path);
+        let live_path = get_str("path").filter(|s| !s.is_empty());
+        if let Some(path) = &live_path {
+            snapshot.path = Some(path.clone());
+        }
+
+        let playlist_count = get_u64("playlist-count").unwrap_or(0);
+        let eof_reached = get_bool("eof-reached").unwrap_or(false);
+        let within_load_grace = self
+            .last_load_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+            && !self.state.idle
+            && self.state.path.is_some();
+
+        if playlist_count > 0
+            || (live_path.is_some() && !eof_reached)
+            || (within_load_grace && !eof_reached)
+        {
+            snapshot.idle = false;
+            snapshot.playing = !snapshot.paused && !eof_reached;
+        } else if let Some(idle) = get_bool("idle-active") {
+            snapshot.idle = idle;
+            snapshot.playing = !idle && !snapshot.paused && !eof_reached;
+        }
+
+        if let Some(count) = get_u64("track-list/count") {
+            let track_count = (count as usize).min(128);
+            let mut tracks = Vec::with_capacity(track_count);
+            for i in 0..track_count {
+                let prefix = format!("track-list/{i}");
+                let id = get_i64(&format!("{prefix}/id")).unwrap_or((i + 1) as i64);
+                let track_type = get_str(&format!("{prefix}/type")).unwrap_or_default();
+                let title = get_str(&format!("{prefix}/title")).filter(|s| !s.is_empty());
+                let lang = get_str(&format!("{prefix}/lang")).filter(|s| !s.is_empty());
+                let codec = get_str(&format!("{prefix}/codec")).filter(|s| !s.is_empty());
+                let selected = get_bool(&format!("{prefix}/selected")).unwrap_or(false);
+                let default = get_bool(&format!("{prefix}/default")).unwrap_or(false);
+                let external = get_bool(&format!("{prefix}/external")).unwrap_or(false);
+                tracks.push(MediaTrack {
+                    id,
+                    track_type,
+                    title,
+                    lang,
+                    codec,
+                    selected,
+                    default,
+                    external,
+                });
             }
+            snapshot.tracks = tracks;
         }
 
         snapshot
@@ -578,6 +640,7 @@ impl MpvController {
         if let Some(mut inst) = self.instance.take() {
             inst.shutdown();
         }
+        self.last_load_at = None;
         self.state.playing = false;
         self.state.paused = false;
         self.state.idle = true;
@@ -922,5 +985,75 @@ mod tests {
         let _ = ctrl.poll_events(0.0);
         ctrl.shutdown();
         assert!(!ctrl.is_live());
+    }
+
+    #[test]
+    fn live_libmpv_load_file_immediate_state_and_tracks() {
+        let Some(dll_path) = discover_libmpv_path() else {
+            return;
+        };
+        let Some(sample_path) = dll_path
+            .parent()
+            .map(|dir| dir.join("test-sample.mp4"))
+            .filter(|p| p.is_file())
+        else {
+            return;
+        };
+
+        let mut ctrl = MpvController::try_new_live(MpvConfig {
+            dll_path: Some(dll_path),
+            vo_override: Some("null".to_string()),
+            ..MpvConfig::default()
+        })
+        .expect("MpvController::try_new_live should initialize cleanly");
+        let _ = ctrl.set_property("ao", "null");
+        ctrl.set_pause(true)
+            .expect("set_pause(true) should succeed");
+
+        let sample_str = sample_path.to_string_lossy().into_owned();
+        ctrl.load_file(&sample_str)
+            .expect("load_file should succeed");
+
+        // Immediately after load_file (before async demux completes), state must be active & unpaused.
+        let immediate = ctrl.get_state();
+        assert!(
+            immediate.playing && !immediate.idle && !immediate.paused,
+            "expected immediate playing=true, idle=false, paused=false after load_file, got {immediate:?}"
+        );
+
+        // Wait up to 3s for FILE_LOADED so track-list is populated.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut loaded = false;
+        while Instant::now() < deadline {
+            let events = ctrl.poll_events(0.05);
+            if events.contains(&event_id::FILE_LOADED) {
+                loaded = true;
+                break;
+            }
+        }
+        assert!(loaded, "expected MPV_EVENT_FILE_LOADED for test-sample.mp4");
+
+        let live_state = ctrl.get_state();
+        assert!(live_state.playing && !live_state.idle && !live_state.paused);
+        assert!(
+            !live_state.tracks.is_empty(),
+            "expected live track-list to be populated, got empty tracks"
+        );
+        assert!(
+            live_state.tracks.iter().any(|t| t.track_type == "video"),
+            "expected at least one video track in {:?}",
+            live_state.tracks
+        );
+        eprintln!(
+            "Verified immediate load_file state + {} live tracks ({:?})",
+            live_state.tracks.len(),
+            live_state
+                .tracks
+                .iter()
+                .map(|t| (&t.track_type, t.id, &t.codec, t.selected))
+                .collect::<Vec<_>>()
+        );
+
+        ctrl.shutdown();
     }
 }
