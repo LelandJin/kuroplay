@@ -1,5 +1,5 @@
 import { Activity, Check, Cpu, Monitor, Shield, Sparkles, X, Zap } from 'lucide-react';
-import type { OledShieldConfig, PlaybackStats, QualityMode } from '../types/kuro';
+import type { HardwareProfile, OledShieldConfig, PlaybackStats, QualityMode } from '../types/kuro';
 
 interface QualityPanelProps {
   activeMode: QualityMode;
@@ -7,6 +7,7 @@ interface QualityPanelProps {
   oledShield: OledShieldConfig;
   gpuAdapter: string;
   displayProfile: string;
+  hardware?: HardwareProfile;
   onSelectMode: (mode: QualityMode) => void;
   onUpdateOledShield: (patch: Partial<OledShieldConfig>) => void;
   onToggleHud: () => void;
@@ -28,23 +29,23 @@ const QUALITY_MODES: Array<{
     title: 'Auto 智能调度',
     badge: 'RECOMMENDED',
     accent: 'border-cyan-400/55 bg-cyan-500/10 text-cyan-200',
-    desc: '根据片源动态切换：HDR/DV 原画直通、1080p SDR 自动开 RTX VSR+TrueHDR、番剧自动加载 ArtCNN/Anime4K。',
-    pipeline: 'AutoQualityEngine → Dynamic mpv profile',
+    desc: '按当前显卡与屏幕动态切换：HDR/DV 直通或色调映射、NVIDIA 独显开 RTX VSR+TrueHDR、核显/常规环境走 D3D11VA 低功耗直出。',
+    pipeline: 'AutoQualityEngine → Hardware-adaptive mpv profile',
   },
   {
     mode: 'NativeHdrDv',
     title: 'Native HDR / Dolby Vision',
-    badge: '10-BIT PQ',
+    badge: 'HDR / BT.2446a',
     accent: 'border-violet-400/55 bg-violet-500/10 text-violet-200',
-    desc: '零损耗 D3D11 10-bit 原生硬件直通，libplacebo bt.2446a 动态峰值色调映射，充分发挥 PG32UCWM 无限对比度。',
-    pipeline: 'vo=gpu-next · target-colorspace-hint=yes · hdr-compute-peak=yes',
+    desc: 'HDR 屏走 D3D11 10-bit 原画直通；SDR 屏自动使用 libplacebo bt.2446a 动态峰值色调映射防止发灰。',
+    pipeline: 'vo=gpu-next · tone-mapping=bt.2446a · hdr-compute-peak=yes',
   },
   {
     mode: 'RtxVsrHdr',
     title: 'RTX VSR + TrueHDR',
-    badge: 'RTX 5090',
+    badge: 'NVIDIA ONLY',
     accent: 'border-emerald-400/55 bg-emerald-500/10 text-emerald-200',
-    desc: '调用 RTX 5090 Tensor 核心实时 2x AI 超分并注入 NVIDIA TrueHDR，把 720p/1080p SDR 片源升级至 4K HDR 观感。',
+    desc: '调用 NVIDIA RTX Tensor 核心实时 2x AI 超分并注入 TrueHDR（仅支持 NVIDIA 独显；核显/AMD 下自动回退）。',
     pipeline: 'vf=d3d11vpp=scale=2:scaling-mode=nvidia,d3d11vpp=nvidia-true-hdr',
   },
   {
@@ -52,8 +53,8 @@ const QUALITY_MODES: Array<{
     title: 'Anime4K / ArtCNN',
     badge: 'GLSL',
     accent: 'border-fuchsia-400/55 bg-fuchsia-500/10 text-fuchsia-200',
-    desc: '针对动画线条与平涂色块优化，消除压缩振铃与锯齿，保持二次元边缘锐利通透。',
-    pipeline: 'glsl-shaders=ArtCNN_C4F32.glsl;KrigBilateral.glsl',
+    desc: '针对动画线条与平涂色块优化：核显默认 ewa_lanczos + deband 轻量化渲染，配置本地着色器后自动挂载 GLSL 链。',
+    pipeline: 'deband=yes · scale=ewa_lanczos(sharp) · optional glsl-shaders',
   },
   {
     mode: 'Balanced',
@@ -71,6 +72,7 @@ export function QualityPanel({
   oledShield,
   gpuAdapter,
   displayProfile,
+  hardware,
   onSelectMode,
   onUpdateOledShield,
   onToggleHud,
@@ -87,7 +89,7 @@ export function QualityPanel({
             AUTO QUALITY ENGINE · GPU-NEXT
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            RTX 5090 &amp; OLED 画质管线控制台
+            自适应画质管线控制台
           </h1>
           <p className="font-mono text-xs text-white/50">
             {gpuAdapter} · {displayProfile}
@@ -147,7 +149,9 @@ export function QualityPanel({
                     <div className="flex items-center gap-2.5">
                       <span className="text-sm font-semibold text-white">{item.title}</span>
                       <span className="rounded border border-white/15 bg-black/70 px-1.5 py-0.5 font-mono text-[10px] tracking-wider text-white/70">
-                        {item.badge}
+                        {item.mode === 'RtxVsrHdr' && hardware && !hardware.supports_rtx_vsr
+                          ? 'NOT SUPPORTED'
+                          : item.badge}
                       </span>
                       {activeMode === 'Auto' && isResolved && (
                         <span className="rounded border border-emerald-400/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
@@ -171,7 +175,7 @@ export function QualityPanel({
           <div className="space-y-4 rounded-xl border border-white/[0.08] bg-black p-5">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-cyan-300" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-white">OLED 防烧屏保护 (PG32UCWM)</h2>
+              <h2 className="text-sm font-semibold text-white">纯黑背景与屏幕保护</h2>
             </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/[0.07] p-3">
@@ -349,9 +353,9 @@ export function TechHudOverlay({ stats, onClose, align = 'left' }: TechHudOverla
             </dd>
           </div>
           <div className="flex justify-between gap-2">
-            <dt className="text-white/50">Bitrate / VRAM</dt>
+            <dt className="text-white/50">Bitrate{stats.vram_mb > 0 ? ' / VRAM' : ''}</dt>
             <dd className="text-right text-cyan-200">
-              {stats.bitrate_mbps.toFixed(1)} Mbps · {stats.vram_mb} MB
+              {stats.bitrate_mbps.toFixed(1)} Mbps{stats.vram_mb > 0 ? ` · ${stats.vram_mb} MB` : ''}
             </dd>
           </div>
           <div className="flex justify-between gap-2">

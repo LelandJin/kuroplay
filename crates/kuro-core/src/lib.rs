@@ -28,8 +28,9 @@ pub use kuro_library::{
     PosterWallQuery, ResumeRecord, ScanReport, SourceKind, TmdbMetadata,
 };
 pub use kuro_mpv::{
-    AutoQualityEngine, BackendMode, MediaProbe, MpvConfig, MpvController, OledShieldConfig,
-    PlaybackState, PlaybackStats, QualityMode, QualityPlan,
+    detect_hardware_profile, AutoQualityEngine, BackendMode, GpuVendor, HardwareProfile,
+    MediaProbe, MpvConfig, MpvController, OledShieldConfig, PlaybackState, PlaybackStats,
+    QualityMode, QualityPlan,
 };
 pub use kuro_plugins::{
     AiSubtitleConfig, AiSubtitleResult, InterpolationConfig, InterpolationMode, PluginCategory,
@@ -127,6 +128,7 @@ pub struct CoreBootstrap {
     pub mpv_dll_path: Option<String>,
     pub mpv_unavailable_reason: Option<String>,
     pub tmdb_configured: bool,
+    pub hardware: HardwareProfile,
     pub state: PlaybackState,
     pub stats: PlaybackStats,
     pub sources: Vec<MediaSource>,
@@ -189,6 +191,7 @@ impl KuroCore {
             mpv_api_version,
             mpv_dll_path,
             mpv_unavailable_reason,
+            hardware,
             state,
             stats,
         ) = {
@@ -199,6 +202,7 @@ impl KuroCore {
                 mpv.api_version().map(|(maj, min)| format!("{maj}.{min}")),
                 mpv.dll_path().map(|p| p.display().to_string()),
                 mpv.unavailable_reason().map(str::to_string),
+                mpv.hardware().clone(),
                 mpv.get_state(),
                 mpv.get_stats(),
             )
@@ -216,6 +220,7 @@ impl KuroCore {
             mpv_dll_path,
             mpv_unavailable_reason,
             tmdb_configured: self.library.is_tmdb_configured(),
+            hardware,
             state,
             stats,
             sources,
@@ -809,7 +814,12 @@ mod tests {
                 }),
             )
             .expect("apply quality mode");
-        assert_eq!(plan.resolved_mode, QualityMode::RtxVsrHdr);
+        let expected = if boot.hardware.supports_rtx_vsr {
+            QualityMode::RtxVsrHdr
+        } else {
+            QualityMode::Balanced
+        };
+        assert_eq!(plan.resolved_mode, expected);
 
         let updated_state = core
             .mpv_command("set_speed", Some(&serde_json::json!({ "speed": 1.5 })))

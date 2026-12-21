@@ -14,6 +14,7 @@ import {
 import type {
   GenerateAiSubRequest,
   GenerateAiSubResult,
+  HardwareProfile,
   PluginSlotInfo,
   ShaderPresetId,
 } from '../types/kuro';
@@ -21,6 +22,7 @@ import type {
 interface PluginRackProps {
   plugins: PluginSlotInfo[];
   currentMediaPath: string | null;
+  hardware?: HardwareProfile;
   onUpdatePluginConfig: (pluginId: string, config: Record<string, unknown>) => Promise<PluginSlotInfo>;
   onGenerateAiSub: (req: GenerateAiSubRequest) => Promise<GenerateAiSubResult>;
 }
@@ -38,6 +40,7 @@ const SHADER_PRESETS: Array<{ id: ShaderPresetId; name: string; desc: string }> 
 export function PluginRack({
   plugins,
   currentMediaPath,
+  hardware,
   onUpdatePluginConfig,
   onGenerateAiSub,
 }: PluginRackProps) {
@@ -66,8 +69,8 @@ export function PluginRack({
     | 'Off'
     | 'MpvSmooth'
     | 'VapourSynthRife';
-  const targetFps = Number(interpSlot?.config.target_fps ?? 120) as 60 | 120 | 240;
-  const useTensorRt = Boolean(interpSlot?.config.use_tensorrt ?? true);
+  const targetFps = Number(interpSlot?.config.target_fps ?? Math.round(hardware?.refresh_hz ?? 60)) as 60 | 120 | 240;
+  const useTensorRt = Boolean(interpSlot?.config.use_tensorrt ?? Boolean(hardware?.supports_cuda));
   const shaderPreset = String(shaderSlot?.config.preset ?? 'ArtCnn') as ShaderPresetId;
   const shaderDir = String(shaderSlot?.config.shader_dir ?? '%LOCALAPPDATA%\\KuroPlay\\shaders');
 
@@ -80,7 +83,7 @@ export function PluginRack({
       llm_endpoint: llmEndpoint,
       llm_model: llmModel,
       bilingual_ass: bilingualAss,
-      use_cuda: whisperMode === 'cuda_cli',
+      use_cuda: whisperMode === 'cuda_cli' && Boolean(hardware?.supports_cuda),
     });
   };
 
@@ -111,7 +114,7 @@ export function PluginRack({
             本地 AI 字幕 · RIFE 补帧 · GLSL 着色器插件架
           </h1>
           <p className="mt-1 text-xs text-white/55">
-            全部插件槽位由 Rust `kuro-plugins` 驱动，零云端强制依赖，直接调用本机 RTX 5090 CUDA / TensorRT 与本地大模型网关。
+            全部插件槽位由 Rust `kuro-plugins` 驱动，零云端强制依赖，支持本机 CPU / NCNN / 可选 CUDA·TensorRT 与本地大模型网关。
           </p>
         </div>
 
@@ -308,13 +311,13 @@ export function PluginRack({
                   <div className="flex items-center gap-2">
                     <Gauge className="h-4 w-4 text-emerald-300" aria-hidden="true" />
                     <h2 id="plugin-interp-heading" className="text-base font-semibold text-white">
-                      {interpSlot?.name ?? 'AI 补帧 & 240Hz 平滑'}
+                      {interpSlot?.name ?? '帧率平滑 & AI 补帧'}
                     </h2>
                   </div>
                   <p className="mt-1 text-xs text-white/55">{interpSlot?.description}</p>
                 </div>
                 <span className="rounded-full border border-emerald-400/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                  240Hz OLED
+                  {Math.round(hardware?.refresh_hz ?? 60)}Hz {hardware?.hdr_enabled ? 'HDR' : 'SDR'}
                 </span>
               </div>
 
@@ -390,7 +393,7 @@ export function PluginRack({
                       }
                       className="h-4 w-4"
                     />
-                    启用 RTX 5090 FP16 TensorRT 加速引擎
+                    启用 FP16 TensorRT 加速引擎（需 NVIDIA GPU）
                   </label>
                 </div>
               )}

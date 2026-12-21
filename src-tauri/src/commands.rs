@@ -6,10 +6,11 @@ use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use kuro_core::{
-    AiSubtitleConfig, InterpolationConfig, InterpolationMode, KuroCore, MediaItem, MediaProbe,
-    MediaSource, OledShieldConfig, PlaybackState, PlaybackStats, PluginCategory, PluginSlotInfo,
-    PluginStatus, PosterWallQuery, QualityMode, QualityPlan, RuntimeTools, ShaderPreset,
-    ShaderRackConfig, SourceKind, SLOT_AI_SUBTITLE, SLOT_FRAME_INTERPOLATION, SLOT_GLSL_SHADERS,
+    AiSubtitleConfig, HardwareProfile, InterpolationConfig, InterpolationMode, KuroCore,
+    MediaItem, MediaProbe, MediaSource, OledShieldConfig, PlaybackState, PlaybackStats,
+    PluginCategory, PluginSlotInfo, PluginStatus, PosterWallQuery, QualityMode, QualityPlan,
+    RuntimeTools, ShaderPreset, ShaderRackConfig, SourceKind, SLOT_AI_SUBTITLE,
+    SLOT_FRAME_INTERPOLATION, SLOT_GLSL_SHADERS,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{State, WebviewWindow};
@@ -287,6 +288,7 @@ pub struct AppBootstrapDto {
     pub mpv_version: String,
     pub gpu_adapter: String,
     pub display_profile: String,
+    pub hardware: HardwareProfile,
     pub initial_open_path: Option<String>,
     pub oled_shield: OledShieldConfig,
     pub tmdb: TmdbSettingsDto,
@@ -533,7 +535,8 @@ pub fn build_bootstrap_dto(state: &ShellState) -> Result<AppBootstrapDto, String
     let wall = build_wall_dto(state, QueryWallRequestDto::default())?;
     let plugins = build_plugins_dto(state)?;
     let playback = map_playback_state(state, &boot.state, boot.mpv_live);
-    let stats = map_playback_stats(state, &boot.stats, &boot.state);
+    let hardware = boot.hardware.clone();
+    let stats = map_playback_stats(state, &boot.stats, &boot.state, &hardware);
 
     let mpv_version = boot
         .mpv_api_version
@@ -549,8 +552,9 @@ pub fn build_bootstrap_dto(state: &ShellState) -> Result<AppBootstrapDto, String
         app_version: boot.version,
         mpv_available: boot.mpv_live,
         mpv_version,
-        gpu_adapter: "D3D11 Hardware Adapter (RTX VSR / TrueHDR Ready)".to_string(),
-        display_profile: "4K 240Hz Pure #000000 OLED HDR".to_string(),
+        gpu_adapter: hardware.gpu_adapter_label(),
+        display_profile: hardware.display_profile_label(),
+        hardware,
         initial_open_path,
         oled_shield: boot.state.oled_shield,
         tmdb: TmdbSettingsDto {
@@ -719,7 +723,8 @@ pub fn handle_mpv_set_quality(
 pub fn build_stats_dto(state: &ShellState) -> Result<PlaybackStatsDto, String> {
     let stats = state.core.get_stats().map_err(|e| e.to_string())?;
     let pb_state = state.core.get_state().map_err(|e| e.to_string())?;
-    Ok(map_playback_stats(state, &stats, &pb_state))
+    let hardware = state.core.bootstrap().map(|b| b.hardware).unwrap_or_default();
+    Ok(map_playback_stats(state, &stats, &pb_state, &hardware))
 }
 
 pub fn build_state_dto(state: &ShellState) -> Result<PlaybackStateDto, String> {
@@ -1048,6 +1053,7 @@ fn map_playback_stats(
     state: &ShellState,
     stats: &PlaybackStats,
     pb: &PlaybackState,
+    hw: &HardwareProfile,
 ) -> PlaybackStatsDto {
     let meta = state.read_meta();
     let probe = meta.last_probe.as_ref();
@@ -1060,25 +1066,36 @@ fn map_playback_stats(
                 ("vo".into(), "gpu-next".into()),
                 ("gpu-api".into(), "d3d11".into()),
                 ("hwdec".into(), "d3d11va".into()),
+                ("dither-depth".into(), hw.recommended_dither_depth().into()),
                 ("background-color".into(), "#000000".into()),
             ]
         });
 
     let active_vf = stats.active_vf.as_deref().unwrap_or("");
-    let rtx_vsr_active =
-        pb.resolved_quality == QualityMode::RtxVsrHdr || active_vf.contains("scaling-mode=nvidia");
-    let rtx_hdr_active =
-        pb.resolved_quality == QualityMode::RtxVsrHdr || active_vf.contains("nvidia-true-hdr");
+    let rtx_vsr_active = hw.supports_rtx_vsr
+        && if stats.is_live_mpv {
+            active_vf.contains("scaling-mode=nvidia")
+        } else {
+            pb.resolved_quality == QualityMode::RtxVsrHdr
+                || active_vf.contains("scaling-mode=nvidia")
+        };
+    let rtx_hdr_active = hw.supports_rtx_vsr
+        && if stats.is_live_mpv {
+            active_vf.contains("nvidia-true-hdr")
+        } else {
+            pb.resolved_quality == QualityMode::RtxVsrHdr
+                || active_vf.contains("nvidia-true-hdr")
+        };
 
     let width = if stats.width > 0 {
         stats.width
     } else {
-        probe.map(|p| p.width).unwrap_or(3840)
+        probe.map(|p| p.width).unwrap_or(hw.display_width)
     };
     let height = if stats.height > 0 {
         stats.height
     } else {
-        probe.map(|p| p.height).unwrap_or(2160)
+        probe.map(|p| p.height).unwrap_or(hw.display_height)
     };
     let video_fps = if stats.estimated_vf_fps > 0.0 {
         stats.estimated_vf_fps
@@ -1090,9 +1107,11 @@ fn map_playback_stats(
     let display_fps = if stats.display_fps > 0.0 {
         stats.display_fps
     } else {
-        240.0
+        hw.refresh_hz
     };
-    let bit_depth = probe.map(|p| p.bit_depth).unwrap_or(10);
+    let bit_depth = probe
+        .map(|p| p.bit_depth)
+        .unwrap_or(if hw.hdr_enabled { 10 } else { 8 });
 
     let hdr_format = if probe.is_some_and(|p| p.is_dolby_vision) {
         let profile = probe.and_then(|p| p.dv_profile).unwrap_or(8);
@@ -1155,9 +1174,9 @@ fn map_playback_stats(
         dropped_frames: stats.dropped_frames,
         av_sync_ms: stats.av_sync_ms,
         bitrate_mbps: (stats.video_bitrate_kbps / 1000.0 * 10.0).round() / 10.0,
-        vram_mb: if rtx_vsr_active { 1420 } else { 680 },
-        wasapi_exclusive: true,
-        audio_device: "WASAPI Exclusive".to_string(),
+        vram_mb: 0,
+        wasapi_exclusive: false,
+        audio_device: "WASAPI Default".to_string(),
         active_shaders: stats
             .active_shaders
             .as_deref()
@@ -1641,8 +1660,14 @@ mod tests {
         )
         .expect("set quality");
         assert_eq!(stats.resolved_mode, QualityMode::RtxVsrHdr);
-        assert!(stats.rtx_vsr_active);
-        assert!(stats.rtx_hdr_active);
+        let boot = build_bootstrap_dto(&state).expect("bootstrap");
+        if boot.hardware.supports_rtx_vsr {
+            assert!(stats.rtx_vsr_active);
+            assert!(stats.rtx_hdr_active);
+        } else {
+            assert!(!stats.rtx_vsr_active);
+            assert!(!stats.rtx_hdr_active);
+        }
     }
 
     #[test]

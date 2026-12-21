@@ -1,10 +1,13 @@
-//! Auto-Quality Pipeline tailored for NVIDIA RTX 5090 + 4K OLED HDR (ASUS ROG PG32UCWM).
+//! Hardware-adaptive Auto-Quality Pipeline for `libmpv` v0.40+.
 //!
-//! Resolves the optimal `libmpv` v0.40+ rendering, HDR/Dolby Vision passthrough,
-//! RTX Video Super Resolution / True HDR, Anime4K/ArtCNN shader, and OLED burn-in
-//! protection options based on detected media characteristics.
+//! Resolves optimal rendering, HDR/Dolby Vision passthrough or SDR tone-mapping,
+//! optional NVIDIA RTX Video Super Resolution / True HDR, Anime4K/ArtCNN shaders,
+//! and pure-black presentation options based on both media characteristics and the
+//! detected [`HardwareProfile`].
 
 use serde::{Deserialize, Serialize};
+
+use crate::hardware::HardwareProfile;
 
 /// High-level video quality pipeline mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -29,7 +32,7 @@ impl QualityMode {
     /// Human-readable display label for UI & telemetry.
     pub fn label(self) -> &'static str {
         match self {
-            QualityMode::Auto => "Auto (Smart OLED + RTX 5090)",
+            QualityMode::Auto => "Auto (Hardware Adaptive)",
             QualityMode::NativeHdrDv => "Native HDR10 / Dolby Vision",
             QualityMode::RtxVsrHdr => "RTX VSR + True HDR",
             QualityMode::AnimeShader => "Anime4K / ArtCNN Shader",
@@ -155,10 +158,12 @@ pub struct AutoQualityEngine {
     pub oled_shield: OledShieldConfig,
     /// Optional list of GLSL shader file paths (Anime4K / ArtCNN) used for [`QualityMode::AnimeShader`].
     pub anime_shaders: Vec<String>,
+    /// Detected or overridden GPU and primary display profile.
+    pub hardware: HardwareProfile,
 }
 
 impl AutoQualityEngine {
-    /// Create a new engine with default PG32UCWM OLED shield settings.
+    /// Create a new engine with conservative default settings.
     pub fn new() -> Self {
         Self::default()
     }
@@ -175,13 +180,19 @@ impl AutoQualityEngine {
         self
     }
 
-    /// Resolve [`QualityMode::Auto`] into a concrete mode based on [`MediaProbe`].
+    /// Configure the host [`HardwareProfile`] used for adaptive pipeline selection.
+    pub fn with_hardware(mut self, hardware: HardwareProfile) -> Self {
+        self.hardware = hardware;
+        self
+    }
+
+    /// Resolve [`QualityMode::Auto`] into a concrete mode based on [`MediaProbe`] and [`HardwareProfile`].
     ///
     /// Priority matrix:
-    /// 1. Native Dolby Vision or HDR10 -> [`QualityMode::NativeHdrDv`] (never corrupt native HDR with SDR VSR).
-    /// 2. Anime content (SDR) -> [`QualityMode::AnimeShader`] (preserve cel line-art with Anime4K / ArtCNN).
-    /// 3. Sub-4K SDR live-action (<= 1440p) -> [`QualityMode::RtxVsrHdr`] (RTX 5090 VSR 2x + NVIDIA True HDR).
-    /// 4. 4K SDR live-action / other -> [`QualityMode::Balanced`].
+    /// 1. Native Dolby Vision or HDR10 -> [`QualityMode::NativeHdrDv`] (passthrough on HDR panels, tone-map on SDR).
+    /// 2. Anime content (SDR) -> [`QualityMode::AnimeShader`] (preserve cel line-art without live-action VSR halos).
+    /// 3. Sub-4K SDR live-action (<= 1440p) on NVIDIA RTX GPUs -> [`QualityMode::RtxVsrHdr`].
+    /// 4. Non-NVIDIA sub-4K SDR or 4K SDR live-action -> [`QualityMode::Balanced`].
     pub fn resolve_mode(&self, requested: QualityMode, probe: &MediaProbe) -> QualityMode {
         if requested != QualityMode::Auto {
             return requested;
@@ -191,7 +202,7 @@ impl AutoQualityEngine {
             QualityMode::NativeHdrDv
         } else if probe.is_anime {
             QualityMode::AnimeShader
-        } else if probe.is_sdr_upscale_candidate() {
+        } else if probe.is_sdr_upscale_candidate() && self.hardware.supports_rtx_vsr {
             QualityMode::RtxVsrHdr
         } else {
             QualityMode::Balanced
@@ -207,16 +218,18 @@ impl AutoQualityEngine {
             "Manually locked to"
         };
 
+        let dither = self.hardware.recommended_dither_depth();
         let mut opts: Vec<(String, String)> = vec![
             ("vo".to_string(), "gpu-next".to_string()),
             ("gpu-api".to_string(), "d3d11".to_string()),
             ("hwdec".to_string(), "d3d11va".to_string()),
-            ("dither-depth".to_string(), "10".to_string()),
+            ("dither-depth".to_string(), dither.to_string()),
         ];
 
         let explanation = match resolved {
             QualityMode::NativeHdrDv => {
-                opts.push(("target-colorspace-hint".to_string(), "yes".to_string()));
+                let colorspace_hint = if self.hardware.hdr_enabled { "yes" } else { "no" };
+                opts.push(("target-colorspace-hint".to_string(), colorspace_hint.to_string()));
                 opts.push(("tone-mapping".to_string(), "bt.2446a".to_string()));
                 opts.push(("hdr-compute-peak".to_string(), "yes".to_string()));
                 opts.push(("vf".to_string(), String::new()));
@@ -233,49 +246,76 @@ impl AutoQualityEngine {
                     "HDR".to_string()
                 };
 
-                format!(
-                    "{manual_prefix} Native HDR/DV for {}x{} {}-bit {} ({:.3} fps): \
-                     uses libmpv gpu-next + D3D11 10-bit passthrough (`target-colorspace-hint=yes`, \
-                     `tone-mapping=bt.2446a`, `hdr-compute-peak=yes`) with SDR filters bypassed to preserve mastering metadata on 4K OLED.",
-                    probe.width, probe.height, probe.bit_depth, hdr_tag, probe.fps
-                )
+                if self.hardware.hdr_enabled {
+                    format!(
+                        "{manual_prefix} Native HDR/DV for {}x{} {}-bit {} ({:.3} fps): \
+                         uses libmpv gpu-next + D3D11 10-bit passthrough (`target-colorspace-hint=yes`, \
+                         `tone-mapping=bt.2446a`, `hdr-compute-peak=yes`) with SDR filters bypassed to preserve mastering metadata.",
+                        probe.width, probe.height, probe.bit_depth, hdr_tag, probe.fps
+                    )
+                } else {
+                    format!(
+                        "{manual_prefix} HDR->SDR Tone-Mapping for {}x{} {}-bit {} ({:.3} fps): \
+                         current display ({}x{} SDR) uses `target-colorspace-hint=no`, `tone-mapping=bt.2446a`, \
+                         and `hdr-compute-peak=yes` on {} for natural SDR output.",
+                        probe.width, probe.height, probe.bit_depth, hdr_tag, probe.fps,
+                        self.hardware.display_width, self.hardware.display_height, self.hardware.gpu_name
+                    )
+                }
             }
             QualityMode::RtxVsrHdr => {
+                let colorspace_hint = if self.hardware.hdr_enabled { "yes" } else { "no" };
                 opts.push((
                     "vf".to_string(),
                     "d3d11vpp=scale=2:scaling-mode=nvidia,d3d11vpp=nvidia-true-hdr".to_string(),
                 ));
-                opts.push(("target-colorspace-hint".to_string(), "yes".to_string()));
+                opts.push(("target-colorspace-hint".to_string(), colorspace_hint.to_string()));
                 opts.push(("glsl-shaders".to_string(), String::new()));
 
-                format!(
-                    "{manual_prefix} RTX VSR + True HDR for {}x{} {}-bit SDR ({:.3} fps): \
-                     engages RTX 5090 D3D11 Video Processor (`d3d11vpp=scale=2:scaling-mode=nvidia,d3d11vpp=nvidia-true-hdr`) \
-                     to upscale sub-4K SDR and synthesize 10-bit HDR highlights for the 4K OLED display.",
-                    probe.width, probe.height, probe.bit_depth, probe.fps
-                )
+                if self.hardware.supports_rtx_vsr {
+                    format!(
+                        "{manual_prefix} RTX VSR + True HDR for {}x{} {}-bit SDR ({:.3} fps): \
+                         engages {} D3D11 Video Processor (`d3d11vpp=scale=2:scaling-mode=nvidia,d3d11vpp=nvidia-true-hdr`).",
+                        probe.width, probe.height, probe.bit_depth, probe.fps, self.hardware.gpu_name
+                    )
+                } else {
+                    format!(
+                        "{manual_prefix} RTX VSR + True HDR requested on non-NVIDIA adapter ({}): \
+                         `d3d11vpp` NVIDIA filters will likely be skipped by libmpv; switch to Balanced for native D3D11VA playback.",
+                        self.hardware.gpu_name
+                    )
+                }
             }
             QualityMode::AnimeShader => {
                 let shader_sep = if cfg!(windows) { ";" } else { ":" };
-                let joined_shaders = if self.anime_shaders.is_empty() {
-                    "~~/shaders/ArtCNN_C4F32.glsl".to_string()
+                let joined_shaders = self.anime_shaders.join(shader_sep);
+                let scaler = if self.hardware.is_low_power_gpu() {
+                    "ewa_lanczos"
                 } else {
-                    self.anime_shaders.join(shader_sep)
+                    "ewa_lanczossharp"
                 };
 
                 opts.push(("vf".to_string(), String::new()));
-                opts.push(("scale".to_string(), "ewa_lanczossharp".to_string()));
-                opts.push(("cscale".to_string(), "ewa_lanczossharp".to_string()));
+                opts.push(("scale".to_string(), scaler.to_string()));
+                opts.push(("cscale".to_string(), scaler.to_string()));
                 opts.push(("deband".to_string(), "yes".to_string()));
                 opts.push(("target-colorspace-hint".to_string(), "no".to_string()));
                 opts.push(("glsl-shaders".to_string(), joined_shaders.clone()));
 
-                format!(
-                    "{manual_prefix} Anime Shader pipeline for {}x{} {}-bit anime ({:.3} fps): \
-                     applies GLSL super-resolution (`glsl-shaders={joined_shaders}`), `ewa_lanczossharp`, \
-                     and debanding to keep cel line-art crisp without live-action VSR halos.",
-                    probe.width, probe.height, probe.bit_depth, probe.fps
-                )
+                if joined_shaders.is_empty() {
+                    format!(
+                        "{manual_prefix} Anime pipeline for {}x{} {}-bit anime ({:.3} fps): \
+                         uses `{scaler}` scaling and debanding on {} (no local GLSL shaders configured).",
+                        probe.width, probe.height, probe.bit_depth, probe.fps, self.hardware.gpu_name
+                    )
+                } else {
+                    format!(
+                        "{manual_prefix} Anime Shader pipeline for {}x{} {}-bit anime ({:.3} fps): \
+                         applies GLSL super-resolution (`glsl-shaders={joined_shaders}`), `{scaler}`, \
+                         and debanding to keep cel line-art crisp without live-action VSR halos.",
+                        probe.width, probe.height, probe.bit_depth, probe.fps
+                    )
+                }
             }
             QualityMode::Balanced | QualityMode::Auto => {
                 opts.push(("vf".to_string(), String::new()));
@@ -285,8 +325,8 @@ impl AutoQualityEngine {
 
                 format!(
                     "{manual_prefix} Balanced GPU-Next pipeline for {}x{} {}-bit SDR ({:.3} fps): \
-                     renders natively via `gpu-next` + D3D11 hardware decode with clean spline36 scaling and minimal GPU power draw.",
-                    probe.width, probe.height, probe.bit_depth, probe.fps
+                     renders natively on {} via `gpu-next` + D3D11VA hardware decode with clean spline36 scaling and low power draw.",
+                    probe.width, probe.height, probe.bit_depth, probe.fps, self.hardware.gpu_name
                 )
             }
         };

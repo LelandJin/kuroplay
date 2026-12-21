@@ -37,7 +37,7 @@ pub enum WhisperBackend {
     WhisperCppCli {
         bin_path: PathBuf,
         model_path: PathBuf,
-        #[serde(default = "default_true")]
+        #[serde(default)]
         use_cuda: bool,
     },
     /// Local or LAN whisper HTTP server (whisper.cpp server or OpenAI-compatible transcription endpoint).
@@ -49,7 +49,7 @@ impl Default for WhisperBackend {
         Self::WhisperCppCli {
             bin_path: PathBuf::from("whisper-cli"),
             model_path: PathBuf::from("models/ggml-large-v3-turbo.bin"),
-            use_cuda: true,
+            use_cuda: false,
         }
     }
 }

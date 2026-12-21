@@ -21,6 +21,7 @@ interface PosterWallProps {
   activeFilter: WallFilter;
   searchQuery: string;
   activeQuality: QualityMode;
+  pipelineBadgeLabel?: string;
   onFilterChange: (filter: WallFilter) => void;
   onSearchChange: (q: string) => void;
   onPlayItem: (item: MediaItem, restart?: boolean) => void;
@@ -45,6 +46,7 @@ export function PosterWall({
   activeFilter,
   searchQuery,
   activeQuality,
+  pipelineBadgeLabel = 'D3D11VA · ADAPTIVE PIPELINE',
   onFilterChange,
   onSearchChange,
   onPlayItem,
@@ -263,7 +265,7 @@ export function PosterWall({
               <div className="flex w-full items-center justify-between gap-3">
                 <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-white/55">
                   <Sparkles className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-                  RTX 5090 · OLED PIPELINE
+                  {pipelineBadgeLabel}
                 </span>
                 <span className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${qInfo.color}`}>
                   {qInfo.title}

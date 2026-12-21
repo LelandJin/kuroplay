@@ -158,19 +158,20 @@ export default function App() {
 
         {qualityDrawerOpen && (
           <div className="fixed inset-y-0 right-0 z-50 w-full max-w-[540px] border-l border-white/[0.12] bg-black/95 shadow-2xl backdrop-blur-xl">
-            <QualityPanel
-              compact
-              activeMode={engine.playback.active_quality}
-              stats={engine.stats}
-              oledShield={engine.oledShield}
-              gpuAdapter={engine.bootstrap.gpu_adapter}
-              displayProfile={engine.bootstrap.display_profile}
-              onSelectMode={(mode) => void engine.setQualityMode(mode)}
-              onUpdateOledShield={engine.updateOledShield}
-              onToggleHud={() => setShowHud((v) => !v)}
-              showHud={showHud}
-              onClose={() => setQualityDrawerOpen(false)}
-            />
+              <QualityPanel
+                compact
+                activeMode={engine.playback.active_quality}
+                stats={engine.stats}
+                oledShield={engine.oledShield}
+                gpuAdapter={engine.bootstrap.gpu_adapter}
+                displayProfile={engine.bootstrap.display_profile}
+                hardware={engine.bootstrap.hardware}
+                onSelectMode={(mode) => void engine.setQualityMode(mode)}
+                onUpdateOledShield={engine.updateOledShield}
+                onToggleHud={() => setShowHud((v) => !v)}
+                showHud={showHud}
+                onClose={() => setQualityDrawerOpen(false)}
+              />
           </div>
         )}
 
@@ -265,7 +266,11 @@ export default function App() {
               </span>
             </div>
             <p className="mt-1 truncate text-white/85">libmpv gpu-next</p>
-            <p className="mt-0.5 truncate text-white/45">RTX 5090 · 4K 240Hz</p>
+            <p className="mt-0.5 truncate text-white/45">
+              {engine.bootstrap.hardware
+                ? `${engine.bootstrap.hardware.gpu_name} · ${Math.round(engine.bootstrap.hardware.refresh_hz)}Hz`
+                : engine.bootstrap.display_profile}
+            </p>
           </div>
         </div>
       </aside>
@@ -344,13 +349,14 @@ export default function App() {
 
         <main id="kuro-main-content" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           {activeTab === 'wall' && (
-            <PosterWall
-              isTauri={engine.isTauri}
-              wall={engine.wall}
-              activeFilter={engine.activeFilter}
-              searchQuery={engine.searchQuery}
-              activeQuality={engine.playback.active_quality}
-              onFilterChange={engine.setFilter}
+              <PosterWall
+                isTauri={engine.isTauri}
+                wall={engine.wall}
+                activeFilter={engine.activeFilter}
+                searchQuery={engine.searchQuery}
+                activeQuality={engine.playback.active_quality}
+                pipelineBadgeLabel={engine.bootstrap.hardware?.supports_rtx_vsr ? 'RTX · HDR PIPELINE' : 'D3D11VA · ADAPTIVE PIPELINE'}
+                onFilterChange={engine.setFilter}
               onSearchChange={engine.setSearchQuery}
               onPlayItem={(item, restart) => void handlePlayItem(item, restart)}
               onOpenLocalPath={(path, title) => void handleOpenLocalPath(path, title)}
@@ -382,6 +388,7 @@ export default function App() {
             <PluginRack
               plugins={engine.plugins}
               currentMediaPath={engine.playback.current_path}
+              hardware={engine.bootstrap.hardware}
               onUpdatePluginConfig={engine.updatePluginConfig}
               onGenerateAiSub={engine.generateAiSub}
             />
@@ -394,6 +401,7 @@ export default function App() {
               oledShield={engine.oledShield}
               gpuAdapter={engine.bootstrap.gpu_adapter}
               displayProfile={engine.bootstrap.display_profile}
+              hardware={engine.bootstrap.hardware}
               onSelectMode={(mode) => void engine.setQualityMode(mode)}
               onUpdateOledShield={engine.updateOledShield}
               onToggleHud={() => setShowHud((v) => !v)}

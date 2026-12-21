@@ -17,7 +17,7 @@ pub enum InterpolationMode {
     VapourSynthRife {
         target_fps: u32,
         model: String,
-        #[serde(default = "default_true")]
+        #[serde(default)]
         use_tensorrt: bool,
         #[serde(default)]
         vspipe_path: Option<PathBuf>,
@@ -48,10 +48,6 @@ pub struct VapourSynthRuntime {
     pub available: bool,
     pub vspipe_path: Option<PathBuf>,
     pub version: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Detect whether VapourSynth (`vspipe`) is available on `PATH` or common installation directories.

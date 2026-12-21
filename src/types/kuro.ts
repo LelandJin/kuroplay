@@ -278,12 +278,24 @@ export interface TmdbSettings {
   auto_scrape_on_scan: boolean;
 }
 
+export interface HardwareProfile {
+  gpu_name: string;
+  gpu_vendor: 'Nvidia' | 'Intel' | 'Amd' | 'Unknown';
+  display_width: number;
+  display_height: number;
+  refresh_hz: number;
+  hdr_enabled: boolean;
+  supports_rtx_vsr: boolean;
+  supports_cuda: boolean;
+}
+
 export interface AppBootstrap {
   app_version: string;
   mpv_available: boolean;
   mpv_version: string;
   gpu_adapter: string;
   display_profile: string;
+  hardware?: HardwareProfile;
   initial_open_path?: string | null;
   oled_shield: OledShieldConfig;
   tmdb: TmdbSettings;

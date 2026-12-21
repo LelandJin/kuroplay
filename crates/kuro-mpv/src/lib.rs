@@ -1,4 +1,4 @@
-//! `kuro-mpv`: Dynamic `libmpv` v0.40+ engine, RTX 5090 + 4K OLED HDR/DV auto-quality
+//! `kuro-mpv`: Dynamic `libmpv` v0.40+ engine, hardware-adaptive HDR/DV/VSR auto-quality
 //! pipeline, and high-level [`MpvController`] for KuroPlay.
 //!
 //! Zero static `.lib` dependency: dynamically loads `libmpv-2.dll` via [`libloading`]
@@ -6,6 +6,7 @@
 //! absent (for example in headless CI or web preview environments).
 
 pub mod ffi;
+pub mod hardware;
 pub mod quality;
 pub mod stats;
 
@@ -18,6 +19,7 @@ pub use ffi::{
     candidate_dll_paths, discover_libmpv_path, event_id, mpv_error, LibMpv, MpvError, MpvEvent,
     MpvHandle, MpvInstance, Result,
 };
+pub use hardware::{detect_hardware_profile, GpuVendor, HardwareProfile};
 pub use quality::{
     build_quality_plan, AutoQualityEngine, MediaProbe, OledShieldConfig, QualityMode, QualityPlan,
 };
@@ -38,6 +40,8 @@ pub struct MpvConfig {
     pub vo_override: Option<String>,
     /// Enable WASAPI exclusive audio output (`audio-exclusive=yes`).
     pub audio_exclusive: bool,
+    /// Optional explicit [`HardwareProfile`]. When `None`, [`detect_hardware_profile`] runs automatically.
+    pub hardware: Option<HardwareProfile>,
 }
 
 /// High-level playback controller wrapping either a live `libmpv-2.dll` instance
@@ -55,6 +59,7 @@ impl MpvController {
     /// Create a controller using [`MpvConfig`], falling back gracefully to
     /// [`BackendMode::Unavailable`] if `libmpv-2.dll` cannot be located or initialized.
     pub fn new(config: MpvConfig) -> Self {
+        let hardware = config.hardware.clone().unwrap_or_else(detect_hardware_profile);
         match Self::try_new_live(config.clone()) {
             Ok(ctrl) => ctrl,
             Err(err) => {
@@ -62,7 +67,8 @@ impl MpvController {
                 let mut ctrl = Self::new_unavailable(err.to_string());
                 ctrl.engine = AutoQualityEngine::new()
                     .with_oled_shield(config.oled_shield.clone())
-                    .with_anime_shaders(config.anime_shaders);
+                    .with_anime_shaders(config.anime_shaders)
+                    .with_hardware(hardware);
                 ctrl.state.oled_shield = config.oled_shield;
                 ctrl.attached_wid = config.wid;
                 ctrl
@@ -74,6 +80,7 @@ impl MpvController {
     ///
     /// Returns an error if the DLL cannot be found, loaded, or initialized.
     pub fn try_new_live(config: MpvConfig) -> Result<Self> {
+        let hardware = config.hardware.clone().unwrap_or_else(detect_hardware_profile);
         let lib = match &config.dll_path {
             Some(path) => LibMpv::load_from_path(path)?,
             None => LibMpv::load_auto()?,
@@ -81,8 +88,9 @@ impl MpvController {
 
         let mut instance = lib.create_instance()?;
 
-        // Baseline KuroPlay options for embedded transparent-OSD OLED playback.
+        // Baseline KuroPlay options adapted to the detected GPU and display profile.
         let vo = config.vo_override.as_deref().unwrap_or("gpu-next");
+        let dither = hardware.recommended_dither_depth();
         let base_options: &[(&str, &str)] = &[
             ("idle", "yes"),
             ("keep-open", "yes"),
@@ -93,7 +101,7 @@ impl MpvController {
             ("vo", vo),
             ("gpu-api", "d3d11"),
             ("hwdec", "d3d11va"),
-            ("dither-depth", "10"),
+            ("dither-depth", dither),
             (
                 "audio-exclusive",
                 if config.audio_exclusive { "yes" } else { "no" },
@@ -121,7 +129,8 @@ impl MpvController {
 
         let engine = AutoQualityEngine::new()
             .with_oled_shield(config.oled_shield.clone())
-            .with_anime_shaders(config.anime_shaders);
+            .with_anime_shaders(config.anime_shaders)
+            .with_hardware(hardware.clone());
 
         let state = PlaybackState {
             backend_mode: BackendMode::Live,
@@ -132,6 +141,8 @@ impl MpvController {
         info!(
             dll = %lib.loaded_path().display(),
             api = ?lib.api_version_parts(),
+            gpu = %hardware.gpu_name,
+            display = %hardware.display_profile_label(),
             wid = ?config.wid,
             "Initialized live MpvController"
         );
@@ -196,6 +207,11 @@ impl MpvController {
     /// Mutable access to the [`AutoQualityEngine`] (e.g. to update Anime4K/ArtCNN shader paths).
     pub fn quality_engine_mut(&mut self) -> &mut AutoQualityEngine {
         &mut self.engine
+    }
+
+    /// Detected or configured host [`HardwareProfile`].
+    pub fn hardware(&self) -> &HardwareProfile {
+        &self.engine.hardware
     }
 
     /// Attach a Win32 `HWND` (or native window handle) via libmpv's `wid` property.
@@ -660,6 +676,7 @@ mod tests {
 
     #[test]
     fn quality_matrix_4k_dolby_vision_selects_native_hdr_dv() {
+        let engine = AutoQualityEngine::new().with_hardware(HardwareProfile::nvidia_rtx_oled_preset());
         let probe = MediaProbe {
             width: 3840,
             height: 2160,
@@ -671,7 +688,7 @@ mod tests {
             is_anime: false,
         };
 
-        let plan = build_quality_plan(QualityMode::Auto, &probe);
+        let plan = engine.build_plan(QualityMode::Auto, &probe);
         assert_eq!(plan.requested_mode, QualityMode::Auto);
         assert_eq!(plan.resolved_mode, QualityMode::NativeHdrDv);
         assert_eq!(plan.option_value("vo"), Some("gpu-next"));
@@ -686,7 +703,8 @@ mod tests {
     }
 
     #[test]
-    fn quality_matrix_1080p_sdr_selects_rtx_vsr_hdr() {
+    fn quality_matrix_1080p_sdr_selects_rtx_vsr_hdr_on_nvidia() {
+        let engine = AutoQualityEngine::new().with_hardware(HardwareProfile::nvidia_rtx_oled_preset());
         let probe = MediaProbe {
             width: 1920,
             height: 1080,
@@ -698,7 +716,7 @@ mod tests {
             is_anime: false,
         };
 
-        let plan = build_quality_plan(QualityMode::Auto, &probe);
+        let plan = engine.build_plan(QualityMode::Auto, &probe);
         assert_eq!(plan.resolved_mode, QualityMode::RtxVsrHdr);
         assert_eq!(
             plan.option_value("vf"),
@@ -712,7 +730,45 @@ mod tests {
     }
 
     #[test]
-    fn quality_matrix_720p_sdr_selects_rtx_vsr_hdr() {
+    fn quality_matrix_1080p_sdr_selects_balanced_on_intel_uhd() {
+        let intel = HardwareProfile {
+            gpu_name: "Intel(R) UHD Graphics".to_string(),
+            gpu_vendor: GpuVendor::Intel,
+            display_width: 1920,
+            display_height: 1080,
+            refresh_hz: 60.0,
+            hdr_enabled: false,
+            supports_rtx_vsr: false,
+            supports_cuda: false,
+        };
+        let engine = AutoQualityEngine::new().with_hardware(intel);
+        let probe = MediaProbe::default();
+
+        let plan = engine.build_plan(QualityMode::Auto, &probe);
+        assert_eq!(plan.resolved_mode, QualityMode::Balanced);
+        assert_eq!(plan.option_value("dither-depth"), Some("auto"));
+        assert_eq!(plan.option_value("vf"), Some(""));
+        assert_eq!(plan.option_value("target-colorspace-hint"), Some("no"));
+
+        let hdr_probe = MediaProbe {
+            width: 3840,
+            height: 2160,
+            fps: 23.976,
+            bit_depth: 10,
+            is_hdr10: true,
+            is_dolby_vision: false,
+            dv_profile: None,
+            is_anime: false,
+        };
+        let hdr_plan = engine.build_plan(QualityMode::Auto, &hdr_probe);
+        assert_eq!(hdr_plan.resolved_mode, QualityMode::NativeHdrDv);
+        assert_eq!(hdr_plan.option_value("target-colorspace-hint"), Some("no"));
+        assert_eq!(hdr_plan.option_value("tone-mapping"), Some("bt.2446a"));
+    }
+
+    #[test]
+    fn quality_matrix_720p_sdr_selects_rtx_vsr_hdr_on_nvidia() {
+        let engine = AutoQualityEngine::new().with_hardware(HardwareProfile::nvidia_rtx_oled_preset());
         let probe = MediaProbe {
             width: 1280,
             height: 720,
@@ -724,7 +780,7 @@ mod tests {
             is_anime: false,
         };
 
-        let plan = build_quality_plan(QualityMode::Auto, &probe);
+        let plan = engine.build_plan(QualityMode::Auto, &probe);
         assert_eq!(plan.resolved_mode, QualityMode::RtxVsrHdr);
         assert!(plan
             .option_value("vf")
@@ -734,10 +790,12 @@ mod tests {
 
     #[test]
     fn quality_matrix_1080p_anime_selects_anime_shader() {
-        let engine = AutoQualityEngine::new().with_anime_shaders(vec![
-            "C:\\Shaders\\Anime4K_Restore_CNN_VL.glsl".to_string(),
-            "C:\\Shaders\\ArtCNN_C4F32.glsl".to_string(),
-        ]);
+        let engine = AutoQualityEngine::new()
+            .with_hardware(HardwareProfile::nvidia_rtx_oled_preset())
+            .with_anime_shaders(vec![
+                "C:\\Shaders\\Anime4K_Restore_CNN_VL.glsl".to_string(),
+                "C:\\Shaders\\ArtCNN_C4F32.glsl".to_string(),
+            ]);
 
         let probe = MediaProbe {
             width: 1920,
@@ -910,8 +968,8 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(plan.resolved_mode, QualityMode::RtxVsrHdr);
-        assert_eq!(ctrl.get_state().resolved_quality, QualityMode::RtxVsrHdr);
+        assert_eq!(plan.resolved_mode, QualityMode::Balanced);
+        assert_eq!(ctrl.get_state().resolved_quality, QualityMode::Balanced);
 
         let stats = ctrl.get_stats();
         assert!(!stats.is_live_mpv);
