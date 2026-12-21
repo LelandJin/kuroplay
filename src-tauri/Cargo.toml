@@ -2,7 +2,7 @@
 name = "kuroplay"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license-file = "../LICENSE"
 description = "KuroPlay Tauri v2 pure #000000 OLED desktop shell wired to headless kuro-core"
 
 [lib]

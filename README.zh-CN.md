@@ -1,5 +1,7 @@
 # KuroPlay
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 <p align="center">
   <strong>Headless Rust Core + Tauri v2 纯黑 OLED 桌面媒体播放器</strong><br />
   为 4K 240Hz OLED HDR 显示器与 RTX 50 系显卡打造 —— 集成 libmpv v0.40+ 智能 HDR/杜比视界直通、RTX VSR &amp; True HDR、多源 VFS 海报墙以及本地 AI 字幕 / RIFE 插帧插件槽。
@@ -10,7 +12,7 @@
   <a href="#架构设计">架构设计</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#从源码构建">从源码构建</a> ·
-  <a href="./LICENSE">GPL-3.0 协议</a>
+  <a href="./LICENSE">MITNC-1.0 协议</a>
 </p>
 
 ---
@@ -122,4 +124,4 @@ cargo run --manifest-path src-tauri/Cargo.toml
 
 ## 开源协议
 
-KuroPlay 基于 **GNU General Public License v3.0 (GPL-3.0)** 开源发布，详见 [LICENSE](./LICENSE)。
+KuroPlay 基于 **MIT + NO CLAUDE License (MITNC-1.0)**（`LicenseRef-MITNC-1.0`）发布，详见 [LICENSE](./LICENSE)。

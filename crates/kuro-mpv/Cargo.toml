@@ -2,7 +2,7 @@
 name = "kuro-mpv"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license-file = "../../LICENSE"
 description = "Dynamic libmpv v0.40+ C-ABI bindings, RTX 5090 + 4K OLED HDR/DV auto-quality pipeline, and playback controller for KuroPlay"
 
 [dependencies]

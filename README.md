@@ -1,5 +1,7 @@
 # KuroPlay
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 <p align="center">
   <strong>Headless Rust Core + Tauri v2 Pure OLED Media Player</strong><br />
   Built for 4K 240Hz OLED HDR displays &amp; RTX 50-series GPUs — libmpv v0.40+ Auto HDR/DV, RTX VSR &amp; True HDR, Multi-Source VFS, and Local AI Subtitle / RIFE Interpolation Slots.
@@ -10,7 +12,7 @@
   <a href="#architecture">Architecture</a> ·
   <a href="#features">Features</a> ·
   <a href="#building-from-source">Build</a> ·
-  <a href="./LICENSE">GPL-3.0 License</a>
+  <a href="./LICENSE">MITNC-1.0 License</a>
 </p>
 
 ---
@@ -122,4 +124,4 @@ cargo run -p kuroplay
 
 ## License
 
-KuroPlay is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](./LICENSE) for full details.
+KuroPlay is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`). See [LICENSE](./LICENSE) for full details.
